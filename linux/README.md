@@ -6,8 +6,8 @@ every program uses the phone's connection without a proxy, a VPN client, or
 per-app configuration.
 
 The phone app is unchanged; this client speaks the same link protocol v1 over USB
-(adb) or Wi-Fi, and includes the same window, live traffic meters and remembered
-settings as the Windows build.
+(adb) or Wi-Fi, and ships a native GTK window with the same live traffic meters,
+menus, tray icon and remembered settings as the Windows build.
 
 ```
 programs ──> sharenet TUN (198.18.0.1/15) ──> tun2socks ──> 127.0.0.1:<port>
@@ -18,46 +18,52 @@ programs ──> sharenet TUN (198.18.0.1/15) ──> tun2socks ──> 127.0.0.
 
 | Windows | Linux |
 | --- | --- |
-| WPF window with connect panel, live traffic and activity log | Local window served on `127.0.0.1` and opened in your browser (`sharenet ui`) |
+| WPF window with connect panel, live traffic and activity log | Native Wails/GTK window (`sharenet-desktop`) with the same panels |
 | USB device list with Scan, remembers the last phone | `adb devices -l`, Scan button, `lastSerial` remembered |
 | Wi-Fi address, password, adapter, Find | Same fields, subnet scan on the chosen adapter |
 | Hotspot join (`ShareNet-XXXX`, WPA2) | `nmcli` join with the same derived SSID and key, verified by a real handshake on the gateway |
 | Password remembered with DPAPI | Desktop keyring (`secret-tool`), 0600 file fallback |
-| Tray icon with live rates, connect/disconnect, Exit | Desktop notifications, window in the browser; the process keeps running when the tab closes |
-| Single instance mutex | `flock` on `$XDG_RUNTIME_DIR/sharenet-session.lock` |
+| Tray icon with live rates, connect/disconnect, Exit | StatusNotifierItem tray with Show, Disconnect and Quit |
+| Single instance mutex | `flock` on a session lock file (root sessions use `/run/lock`) |
 | Tray balloon on connect/failure | `notify-send`, delivered in your own session when elevated |
 | `--autoconnect` | `sharenet ui --autoconnect` |
-| Cleanup on startup | `sharenet ui` removes leftovers before the first connect |
-| Installer, Start menu entry | `scripts/install.sh` with desktop entry, icon, polkit action, licences and the APK when built |
+| Cleanup on startup | The window removes leftovers before the first connect |
+| Installer, Start menu entry | `scripts/install.sh` with desktop entry, icon, polkit policy, licences and the APK when built |
 
-Two deliberate differences: there is **no tray icon** (a status-notifier icon
-needs libraries outside the Go standard library), and the window is a local web
-page rather than a native toolkit window. Closing the tab does not stop the
-tunnel; `sharenet ui` keeps running until Ctrl+C, the window's Quit button, or
-`sudo sharenet cleanup`.
+The window runs as **your** user. A small root helper, started with `pkexec` the
+first time you connect, scan or search, creates the TUN device and changes the
+routes and DNS. Closing the window or pressing Quit disconnects the helper and
+restores networking. The browser window from earlier releases (`sudo sharenet
+ui`) is still available for terminal-only machines.
 
 ## Requirements
 
 - Fedora with `systemd-resolved` (the default) and `iproute2`
-- `polkit` for the menu entry (installed by default on Fedora Workstation)
-- Root, or `CAP_NET_ADMIN` plus `CAP_NET_RAW`, to create the TUN device and
-  change routes and DNS
+- `polkit` for the password prompt when the helper starts (installed by default
+  on Fedora Workstation)
+- Root rights (through `pkexec`) for the helper that creates the TUN device and
+  changes routes and DNS; the window itself never runs as root
 - `NetworkManager` (`nmcli`) only for joining the phone's own hotspot
+- `webkit2gtk4.1` for the native window (installed by default on Fedora
+  Workstation and KDE)
 - The tun2socks engine, pinned to v2.7.0 and checksum-verified by the fetch
   script, staged in `linux/tools/` (the installer does not download it)
 - The phone runs the ShareNet Android app (Android 8 or newer); the app's
   automatic `ShareNet-XXXX` hotspot needs Android 11 or newer
-- For USB: `android-tools` (adb) and USB debugging enabled on the phone
+- For USB: USB debugging on the phone. `adb` is bundled with the client, so
+  `android-tools` is not required
 - For Wi-Fi: the phone and this machine on the same network
+- For the tray icon: KDE, or GNOME with
+  `gnome-shell-extension-appindicator` (stock GNOME shows no tray icon)
 
 ```bash
-sudo dnf install iproute systemd-resolved android-tools unzip libnotify
+sudo dnf install iproute systemd-resolved libnotify
 sudo modprobe tun
 ```
 
 ## Install
 
-The installer is **offline**. It copies the binary and the engine that are
+The installer is **offline**. It copies the binaries and the engine that are
 already in the `linux/` folder tree and never builds or downloads anything, so
 the same folder works on a machine with no network.
 
@@ -71,13 +77,21 @@ fetching it.
 
 ### Preparing the payload
 
-Do this once, on a machine with a network and the Go toolchain:
+Do this once, on a machine with a network, the Go toolchain, and the WebKitGTK
+development headers:
 
 ```bash
 cd linux
+# sudo dnf install gcc webkit2gtk4.1-devel   # native window build deps
+# sudo dnf install curl unzip                # engine download/unpack
 bash scripts/build.sh               # dist/sharenet + dist/sharenet.sha256
+bash scripts/build-desktop.sh       # dist/sharenet-desktop + its checksum
 bash scripts/fetch-engine.sh        # tools/tun2socks (v2.7.0, checksum-verified)
 ```
+
+`build-desktop.sh` uses plain `go build -tags "production webkit2_41"`; the
+Wails CLI is not needed. The window's assets are embedded, so the resulting
+binary stands alone.
 
 Then carry `linux/` over as a folder — zip it or copy it from a USB stick.
 `dist/` and `tools/` are gitignored, so a `git clone` on the target brings
@@ -90,10 +104,13 @@ machine).
 
 `install.sh` accepts `--prefix` (default `/usr/local`). It adds:
 
-- `$prefix/bin/sharenet` and `$prefix/bin/tun2socks`
-- a **ShareNet** menu entry that runs `pkexec sharenet ui`, asking for your
-  password once per session
-- `/usr/share/polkit-1/actions/com.sharenet.ui.policy` and the app icon
+- `$prefix/bin/sharenet` (CLI and root helper), `$prefix/bin/sharenet-desktop`
+  (the window) and `$prefix/bin/tun2socks`
+- bundled `adb` at `$prefix/libexec/sharenet/adb`, kept out of `PATH` so it
+  cannot clash with a platform-tools install
+- a **ShareNet** menu entry that launches the unprivileged window
+- `/usr/share/polkit-1/actions/com.sharenet.helper.policy`, which authorises
+  only `sharenet helper`, plus the app icon
 - `$prefix/share/doc/sharenet/` with the user guide and both licences
 - `$prefix/share/sharenet/ShareNet-android.apk` when a built APK is present
 
@@ -113,15 +130,18 @@ file. Open it, choose a transport (USB, Wi-Fi, or both) and tap the power
 button. The password belongs to that install and is shown in the app; the PC
 needs it only the first time.
 
-`adb` is not bundled: Fedora's `android-tools` package provides it, unlike the
-Windows build which ships Google's platform-tools.
+`adb` is bundled at `$prefix/libexec/sharenet/adb`, like Google's platform-tools
+in the Windows build, so Fedora's `android-tools` package is not required. Set
+`SHARENET_ADB` to use a different copy.
 
 ## Use the window
 
+Open **ShareNet** from the applications menu, or run the window directly:
+
 ```bash
-sudo sharenet ui                 # opens the window, USB selected
-sudo sharenet ui --autoconnect   # connect straight away
-sharenet ui --no-browser         # just print the local address
+sharenet-desktop                 # native window, USB selected
+sharenet ui                      # browser window for terminal-only machines
+sharenet ui --autoconnect        # browser window, connect straight away
 ```
 
 1. Start sharing in the Android app (USB or Wi-Fi).
@@ -134,9 +154,12 @@ sharenet ui --no-browser         # just print the local address
 4. The right side shows live download/upload rates, a one-minute sparkline,
    peak rates, totals and the session clock; **Activity** expands the log.
 
-The window's footer shows whether the process has root rights and whether the
-engine was found. Every choice — transport, address, adapter, serial, hotspot
-toggle and the Wi-Fi password — is remembered for the next launch.
+The first Connect, Scan or Find shows the polkit password prompt and starts the
+root helper. Cancelling the prompt leaves the window usable; nothing else runs
+as root. The footer's badge reads `ADMIN` while the helper is running and
+`HELPER OFF` before it starts. Every choice — transport, address, adapter,
+serial, hotspot toggle and the Wi-Fi password — is remembered for the next
+launch.
 
 ## Use the terminal
 
@@ -156,7 +179,11 @@ passed comes from the last session.
 
 | Command | What it does |
 | --- | --- |
-| `sharenet ui` | window and session control |
+| `sharenet ui` | browser window and session control |
+
+`sharenet helper` is internal: the native window starts it through `pkexec`, and
+it speaks JSON-RPC over stdin/stdout. It refuses to run without root and is not
+meant to be launched from a terminal.
 | `sharenet connect` | connect and hold the tunnel open |
 | `sharenet devices` | list phones attached over USB |
 | `sharenet doctor` | check root, TUN, iproute2, DNS, engine (runs its `--version`), adb, nmcli, notify-send |
@@ -210,12 +237,13 @@ the engine, removes the adb forward, and leaves the phone's hotspot network.
 
 ## Settings and the password
 
-- Settings live in `~/.config/sharenet/settings.json` (mode 0600), or in
-  `/root/.config/sharenet/settings.json` when the tunnel runs elevated.
-- The Wi-Fi password is stored in the desktop keyring with
-  `secret-tool` when one is reachable. Elevated sessions usually have no keyring
-  bus, so it falls back to an encoded value in that 0600 file — `SHARENET_NO_KEYRING=1`
-  forces the fallback.
+- The native window stores settings in `~/.config/sharenet/settings.json`
+  (mode 0600). The `sudo sharenet` commands keep a separate copy under
+  `/root/.config/sharenet/settings.json`.
+- The Wi-Fi password is stored in the desktop keyring with `secret-tool` when
+  one is reachable. When it is not (common for `sudo` sessions with no session
+  bus), it falls back to an encoded value in the 0600 settings file —
+  `SHARENET_NO_KEYRING=1` forces the fallback.
 - Leaving the password box empty reuses the saved one; typing a new password
   replaces it after a successful connection.
 
@@ -223,14 +251,17 @@ the engine, removes the adb forward, and leaves the phone's hotspot network.
 
 | Symptom | Fix |
 | --- | --- |
-| `must run as root` / `NO ROOT` badge | use `sudo sharenet ui` or the menu entry |
-| Window does not open from the menu | `sudo sharenet ui` in a terminal and open the printed address |
+| `HELPER OFF` badge / window never asks for a password | the polkit policy is missing: reinstall with `scripts/install.sh`, then connect again |
+| `administrator rights were not granted` | the password prompt was cancelled or timed out; press Connect again |
+| `administrator rights could not be obtained` | `sharenet` is not installed where the polkit policy expects it; reinstall, or start from the installed menu entry |
+| Window does not open | run `sharenet-desktop` in a terminal to see its error; check `webkit2gtk4.1` is installed |
+| Tray icon missing | KDE shows it natively; on GNOME install `gnome-shell-extension-appindicator` and enable it |
 | `/dev/net/tun is missing` | `sudo modprobe tun` |
 | `the tunnel engine (tun2socks) is missing` | `tools/tun2socks` was not carried over; copy it or pass `--engine` |
-| `adb was not found` | `sudo dnf install android-tools`, or use Wi-Fi |
+| `adb was not found` | the bundled `$prefix/libexec/sharenet/adb` is missing; reinstall, or set `SHARENET_ADB`, or use Wi-Fi |
 | `Tunnel engine v2.x.y does not match the pinned v2.7.0` | stage the pinned engine with `bash scripts/fetch-engine.sh` on a connected machine and reinstall; a different release may reject ShareNet's flags |
 | `the tunnel engine exited before the ShareNet adapter was ready` | the message quotes the engine's own complaint; reinstall with `scripts/install.sh` and run `sharenet doctor` |
-| USB shows no phone | run `sharenet devices` and accept the prompt on the phone |
+| USB shows no phone | press Scan again and accept the prompt on the phone |
 | phone shows as `unauthorized` | unlock it and accept the USB debugging prompt |
 | phone shows as `no permissions` | add a udev rule for the vendor ID, or use Wi-Fi |
 | `could not reach the phone` | start sharing in the app, check the address and password, check both devices share a network |
@@ -246,10 +277,11 @@ keeps a copy.
 
 - **Fedora first.** Any systemd-resolved + iproute2 distribution should work, but
   only Fedora is tested.
-- **No tray icon.** Notifications and the window replace it. A tray icon needs
-  GTK/libappindicator, which would end the zero-dependency build.
-- **One phone, one session.** The lock file makes a second `ui`/`connect` refuse
-  to start instead of fighting over the adapter.
+- **Tray icon depends on the desktop.** KDE shows it natively; stock GNOME needs
+  `gnome-shell-extension-appindicator`. Without a tray host the window and
+  notifications still work.
+- **One phone, one session.** The lock file makes a second window or `connect`
+  refuse to start instead of fighting over the adapter.
 - **IPv6 is opportunistic.** Enabled only when the phone's VPN answers over IPv6;
   otherwise the tunnel stays IPv4-only rather than leaking IPv6 around it.
 - **UDP is best effort.** DNS and QUIC go through the tunnel; applications that
@@ -260,21 +292,23 @@ keeps a copy.
 
 ```
 linux/
-  cmd/sharenet/        CLI and window entry point
+  cmd/sharenet/        CLI, root helper and browser-window entry point
+  desktop/             native Wails window (nested Go module)
   internal/link/       link protocol v1 client (TCP + UDP)
   internal/socks/      loopback SOCKS5 bridge for the engine
   internal/engine/     tun2socks process supervision
   internal/netcfg/     TUN addressing, routes, DNS, adapter list (Linux)
   internal/tunnel/     session orchestration, watchdog, hotspot, notifications
+  internal/helper/     privileged JSON-RPC helper and its pkexec launcher
   internal/hotspot/    nmcli join/leave with handshake verification
-  internal/webui/      the window: HTTP API, embedded page, live traffic
+  internal/webui/      the browser window: HTTP API, embedded page, live traffic
   internal/settings/   remembered choices and the protected password
-  internal/adb/        adb forward management
+  internal/adb/        adb forward management (bundled adb lookup)
   internal/discovery/  beacon + subnet scan for Wi-Fi
   internal/session/    the desktop user behind sudo/pkexec
   internal/instance/   single-instance lock
   internal/notify/     desktop notifications
   internal/mockphone/  test-only mock of the Android app
-  packaging/           desktop entry, polkit action and licence texts
-  scripts/             engine fetch, build, install and uninstall
+  packaging/           desktop entry, polkit policy and licence texts
+  scripts/             engine fetch, builds, install and uninstall
 ```

@@ -1,0 +1,33 @@
+{
+  "name": "sharenet-desktop",
+  "outputfilename": "sharenet-desktop",
+  "frontend:install": "echo 'no install needed'",
+  "frontend:build": "mkdir -p dist && cp index.html dist/index.html",
+  "frontend:dev:watcher": "echo 'no dev watcher'",
+  "frontend:dev:serverUrl": "auto",
+  "author": {
+    "name": "MogaleAlpheus",
+    "email": "mogalealpheus@users.noreply.github.com"
+  },
+  "info": {
+    "companyName": "ShareNet",
+    "productName": "ShareNet",
+    "productVersion": "0.1.0",
+    "copyright": "MIT",
+    "comments": "Share your phone's VPN with this computer"
+  },
+  "linux": {
+    "pkg": {
+      "license": "MIT",
+      "section": "Network",
+      "depends": [
+        "iproute2",
+        "systemd-resolved",
+        "polkit",
+        "NetworkManager",
+        "libnotify",
+        "webkit2gtk4.1"
+      ]
+    }
+  }
+}

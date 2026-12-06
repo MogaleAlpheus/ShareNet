@@ -62,9 +62,15 @@ func Find() (string, error) {
 	if executable, err := os.Executable(); err == nil {
 		dir := filepath.Dir(executable)
 		for i := 0; i < 4 && dir != "" && dir != "."; i++ {
-			candidate := filepath.Join(dir, "tools", "adb")
-			if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
-				return candidate, nil
+			candidates := []string{
+				filepath.Join(dir, "adb"),
+				filepath.Join(dir, "..", "libexec", "sharenet", "adb"),
+				filepath.Join(dir, "tools", "adb"),
+			}
+			for _, candidate := range candidates {
+				if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
+					return filepath.Clean(candidate), nil
+				}
 			}
 			dir = filepath.Dir(dir)
 		}

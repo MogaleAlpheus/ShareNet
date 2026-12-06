@@ -55,9 +55,26 @@ engine="$(find_artifact tools/tun2socks dist/tun2socks)" || {
   exit 1
 }
 
+desktop="$(find_artifact dist/sharenet-desktop desktop/build/bin/sharenet-desktop tools/sharenet-desktop)" || {
+  echo "Missing the native window (looked for dist/sharenet-desktop and desktop/build/bin/sharenet-desktop)." >&2
+  echo "Build it on a machine with the WebKitGTK headers: linux/scripts/build-desktop.sh" >&2
+  exit 1
+}
+
 echo "Installing to $prefix"
 install -Dm755 "$binary" "$prefix/bin/sharenet"
+install -Dm755 "$desktop" "$prefix/bin/sharenet-desktop"
 install -Dm755 "$engine" "$prefix/bin/tun2socks"
+
+# adb is bundled with the payload, exactly like the Windows release. It is not
+# installed into the system PATH so it cannot clash with another platform-tools
+# copy; the client looks in ../libexec/sharenet beside its own binary.
+adb="$(find_artifact tools/adb dist/adb)" || adb=""
+if [ -n "$adb" ]; then
+  install -Dm755 "$adb" "$prefix/libexec/sharenet/adb"
+else
+  echo "Note: no bundled adb found; USB tethering will need android-tools or SHARENET_ADB." >&2
+fi
 
 logo="$root/../logo/ShareNet_Logo.svg"
 if [ -f "$logo" ]; then
@@ -70,11 +87,13 @@ entry="$(mktemp)"
 policy="$(mktemp)"
 trap 'rm -f "$entry" "$policy"' EXIT
 
-sed "s|@EXEC@|pkexec $prefix/bin/sharenet ui|" packaging/sharenet.desktop > "$entry"
-sed "s|@EXEC@|$prefix/bin/sharenet|" packaging/com.sharenet.ui.policy > "$policy"
+sed "s|@EXEC@|$prefix/bin/sharenet-desktop|" packaging/sharenet.desktop > "$entry"
+sed "s|@EXEC@|$prefix/bin/sharenet|" packaging/com.sharenet.helper.policy > "$policy"
 
 install -Dm644 "$entry" "$prefix/share/applications/sharenet.desktop"
-install -Dm644 "$policy" "/usr/share/polkit-1/actions/com.sharenet.ui.policy"
+install -Dm644 "$policy" "/usr/share/polkit-1/actions/com.sharenet.helper.policy"
+# Upgrade path from the browser-window release.
+rm -f "/usr/share/polkit-1/actions/com.sharenet.ui.policy"
 
 # Licences and the user guide, like tools\licenses and README.txt on Windows.
 docdir="$prefix/share/doc/sharenet"
@@ -110,18 +129,24 @@ cat <<EOF
 
 ShareNet is installed.
 
-  Menu:       ShareNet (asks for your password once per session)
-  Terminal:   sudo sharenet ui
+  Menu:       ShareNet
+  Window:     $prefix/bin/sharenet-desktop
+  CLI:        sudo sharenet connect --hotspot --token <password>
   Check:      sharenet doctor
-  Connect:    sudo sharenet connect --hotspot --token <password>
+
+  The window runs as you. Pressing Connect asks for your password once and
+  starts a small root helper for the tunnel; closing the window stops it.
+
+  Tray icon:  KDE, and GNOME with the AppIndicator extension
+              (sudo dnf install gnome-shell-extension-appindicator)
 
   Phone app:  ${apk:-not installed (no built APK found)}
   User guide: $docdir/README.md
   Licences:   $docdir/
 
-Settings and the remembered password live in /root/.config/sharenet/settings.json
-because the tunnel runs with administrator rights. The desktop keyring is not
-reachable from there, so the password falls back to that 0600 file.
+Settings and the remembered password live in ~/.config/sharenet/settings.json
+for the window, and in /root/.config/sharenet/settings.json for sudo commands.
+The window can use the desktop keyring; the root CLI keeps a 0600 fallback.
 
 Remove it again with: sudo bash scripts/uninstall.sh
 EOF

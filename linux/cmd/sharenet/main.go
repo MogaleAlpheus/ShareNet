@@ -16,6 +16,7 @@ import (
 
 	"github.com/MogaleAlpheus/ShareNet/linux/internal/adb"
 	"github.com/MogaleAlpheus/ShareNet/linux/internal/engine"
+	"github.com/MogaleAlpheus/ShareNet/linux/internal/helper"
 	"github.com/MogaleAlpheus/ShareNet/linux/internal/hotspot"
 	"github.com/MogaleAlpheus/ShareNet/linux/internal/instance"
 	"github.com/MogaleAlpheus/ShareNet/linux/internal/logx"
@@ -78,6 +79,8 @@ func run(args []string) error {
 		return runConnect(logger, options, commandArgs)
 	case "ui", "window":
 		return runUI(logger, options, commandArgs)
+	case "helper":
+		return runHelper(logger, options)
 	case "devices":
 		return runDevices()
 	case "doctor":
@@ -429,6 +432,72 @@ func runUI(logger *logx.Logger, options globals, args []string) error {
 	return nil
 }
 
+// runHelper is the privileged half of the desktop app. The native window runs
+// as the user; pkexec starts this command as root and the two halves speak
+// JSON-RPC over stdin/stdout. It never writes to stdout itself: that stream
+// belongs to the RPC codec.
+func runHelper(logger *logx.Logger, options globals) error {
+	if !netcfg.IsRoot() {
+		return errors.New("the helper must run as root; open the ShareNet window to start it")
+	}
+
+	lock, err := instance.Acquire("session")
+	if err != nil {
+		return err
+	}
+	defer lock.Release()
+
+	signalCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	// Cancelling runCtx aborts an in-flight connect when the window closes.
+	runCtx, cancel := context.WithCancel(signalCtx)
+	defer cancel()
+	serveCtx, cancelServe := context.WithCancel(runCtx)
+	defer cancelServe()
+
+	counter := stats.New()
+	controller := newController(logger, options, counter)
+
+	cleanupCtx, cleanupCancel := context.WithTimeout(runCtx, 30*time.Second)
+	controller.CleanupStale(cleanupCtx)
+	cleanupCancel()
+
+	_, engineErr := engine.Find(options.enginePath)
+
+	conn := helper.WithEOF(
+		helper.StdioConn{Reader: os.Stdin, Writer: os.Stdout},
+		cancelServe,
+	)
+
+	serveDone := make(chan error, 1)
+	go func() {
+		serveDone <- helper.Serve(
+			conn,
+			helper.Options{
+				Controller:      controller,
+				Context:         serveCtx,
+				EngineAvailable: engineErr == nil,
+				Logf:            logger.Info,
+			},
+		)
+	}()
+
+	select {
+	case err = <-serveDone:
+	case <-signalCtx.Done():
+		// SIGTERM from a logout or a forced stop: fall through to cleanup.
+	}
+
+	cancelServe()
+	cancel()
+	disconnectCtx, disconnectCancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer disconnectCancel()
+	controller.Disconnect(disconnectCtx)
+	logger.Info("ShareNet helper stopped")
+	return err
+}
+
 func openBrowser(url string, logger *logx.Logger) {
 	// Elevated through sudo or pkexec: the browser belongs to the desktop user,
 	// not to root's empty session.
@@ -648,13 +717,18 @@ The phone runs the ShareNet Android app; this client turns the phone's VPN into
 a transparent system tunnel, exactly like the Windows app does.
 
 Usage:
-  sudo sharenet ui                    open the window and control the tunnel
+  sharenet-desktop                    open the native window (recommended)
+  sudo sharenet ui                    open the browser window instead
   sudo sharenet connect [options]     connect and stay in the foreground
   sharenet devices                    list phones attached over USB
   sudo sharenet doctor                check the system requirements
   sudo sharenet cleanup               remove leftovers from a crashed run
 
-Window options:
+The native window runs as you and starts "sharenet helper" through pkexec when
+you first connect; the helper is an internal command and should not be run by
+hand.
+
+Window options (browser window):
   --autoconnect         connect as soon as the window opens
   --usb, --wifi         force the transport for --autoconnect
   --no-browser          print the address instead of opening a browser
@@ -672,8 +746,9 @@ Settings are remembered between runs, including the Wi-Fi password, the last
 phone, and the adapter. Pass --token to override the saved password.
 
 Examples:
-  sudo sharenet ui                            # window, USB by default
-  sudo sharenet ui --autoconnect              # connect on launch
+  sharenet-desktop                            # native window, USB by default
+  sudo sharenet ui                            # browser window instead
+  sudo sharenet ui --autoconnect              # browser window, connect on launch
   sudo sharenet connect                       # USB when a phone is plugged in
   sudo sharenet connect --hotspot --token 7K4P-9Q2M
   sudo sharenet connect --wifi 192.168.1.20

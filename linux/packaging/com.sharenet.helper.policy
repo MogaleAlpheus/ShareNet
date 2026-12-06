@@ -3,10 +3,11 @@
  "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
  "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
 <policyconfig>
-  <!-- The Windows app runs elevated; on Linux the equivalent is this action.
-       It lets the desktop launch the window with the rights it needs to create
-       the tunnel adapter, change routes and point systemd-resolved at it. -->
-  <action id="com.sharenet.ui">
+  <!-- The native window runs as the desktop user. This action lets it start
+       the small root helper that creates the tunnel adapter, changes routes
+       and points systemd-resolved at the phone. The helper speaks JSON-RPC
+       over its stdin/stdout and exits with the window. -->
+  <action id="com.sharenet.helper">
     <description>Share a phone's VPN with this computer</description>
     <message>ShareNet needs administrator rights to create the tunnel adapter and change this computer's routes and DNS.</message>
     <icon_name>sharenet</icon_name>
@@ -16,6 +17,7 @@
       <allow_active>auth_admin_keep</allow_active>
     </defaults>
     <annotate key="org.freedesktop.policykit.exec.path">@EXEC@</annotate>
-    <annotate key="org.freedesktop.policykit.exec.allow_gui">true</annotate>
+    <!-- Only the helper mode is authorised; the rest of the CLI still uses sudo. -->
+    <annotate key="org.freedesktop.policykit.exec.argv1">helper</annotate>
   </action>
 </policyconfig>

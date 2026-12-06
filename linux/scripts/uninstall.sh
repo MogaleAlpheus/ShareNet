@@ -29,12 +29,14 @@ fi
 
 rm -f \
   "$prefix/bin/sharenet" \
+  "$prefix/bin/sharenet-desktop" \
   "$prefix/bin/tun2socks" \
   "$prefix/share/applications/sharenet.desktop" \
   "$prefix/share/icons/hicolor/scalable/apps/sharenet.svg" \
+  "/usr/share/polkit-1/actions/com.sharenet.helper.policy" \
   "/usr/share/polkit-1/actions/com.sharenet.ui.policy"
 
-rm -rf "$prefix/share/doc/sharenet" "$prefix/share/sharenet"
+rm -rf "$prefix/share/doc/sharenet" "$prefix/share/sharenet" "$prefix/libexec/sharenet"
 
 if command -v update-desktop-database >/dev/null 2>&1; then
   update-desktop-database "$prefix/share/applications" >/dev/null 2>&1 || true

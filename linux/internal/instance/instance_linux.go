@@ -75,6 +75,16 @@ func (l *Lock) Path() string {
 }
 
 func lockPath(name string) string {
+	// Root sessions may be started by sudo (which often keeps XDG_RUNTIME_DIR)
+	// or by pkexec (which scrubs it). A fixed path keeps them mutually
+	// exclusive. User processes still use their per-session runtime directory.
+	if os.Geteuid() == 0 {
+		const writeAccess = 0x2 // W_OK
+		if info, err := os.Stat("/run/lock"); err == nil && info.IsDir() &&
+			syscall.Access("/run/lock", writeAccess) == nil {
+			return filepath.Join("/run/lock", "sharenet-"+name+".lock")
+		}
+	}
 	for _, key := range []string{"XDG_RUNTIME_DIR", "TMPDIR"} {
 		if dir := os.Getenv(key); dir != "" {
 			return filepath.Join(dir, "sharenet-"+name+".lock")

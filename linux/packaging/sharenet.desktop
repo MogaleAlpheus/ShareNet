@@ -4,6 +4,7 @@ Name=ShareNet
 GenericName=Phone VPN sharing
 Comment=Share your phone's VPN with this computer
 Exec=@EXEC@
+TryExec=@EXEC@
 Icon=sharenet
 Terminal=false
 Categories=Network;Utility;
